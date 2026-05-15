@@ -9,6 +9,12 @@ on:
         options:
           - ali
           - ghcr
+      platform:
+        required: true
+        type: choice
+        options:
+          - linux/arm64
+          - linux/amd64
       docker_images:
         description: "docker镜像 英文逗号分开"
         required: true
@@ -64,15 +70,17 @@ jobs:
       - name: push
         run: |
           images="${{ github.event.inputs.docker_images }}"
+          platform="${{ github.event.inputs.platform }}"
+
           IFS=',' read -r -a image_array <<< "$images"
 
           for image in "${image_array[@]}"; do
             echo "image: $image"
             repo=$(echo $image)        #去除空格
             if [[ $repo =~ ":" ]]; then
-              tag=${repo##*:}         #如果包含:，截取冒号后边
+              tag=${repo##*:}         #如果包含: 截取冒号后边
             else
-              tag=latest              #不包含冒号，即没有写tag
+              tag=latest              #不包含冒号 即没有写tag
             fi
 
             repo=${repo%:*}           #去除:后边的
@@ -82,7 +90,10 @@ jobs:
 
             echo "Syncing repo: $repo, tag: $tag"
 
-            docker pull $image
+            if ! docker pull --platform "$platform" "$image"; then
+              echo "Skip image: $image, pull failed on platform $platform"
+              continue
+            fi
             docker tag $image ${{ env.REGISTRY }}/${{ env.OWNER }}$repo:$tag
             docker push ${{ env.REGISTRY }}/${{ env.OWNER }}$repo:$tag
           done
