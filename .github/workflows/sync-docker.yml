@@ -13,6 +13,9 @@ on:
         required: true
         type: choice
         options:
+          # 同时同步两个架构，并在最后创建同名 manifest list，用户 pull 时自动适配架构
+          - linux/amd64,linux/arm64
+          # 只同步单个架构时，最终 tag 是单架构镜像
           - linux/arm64
           - linux/amd64
       docker_images:
@@ -70,30 +73,78 @@ jobs:
       - name: push
         run: |
           images="${{ github.event.inputs.docker_images }}"
-          platform="${{ github.event.inputs.platform }}"
+          platforms="${{ github.event.inputs.platform }}"
 
+          # 按逗号拆分多个镜像
           IFS=',' read -r -a image_array <<< "$images"
 
           for image in "${image_array[@]}"; do
+            # 去除镜像名前后的空格
+            image=$(echo "$image" | xargs)
+            if [[ -z "$image" ]]; then
+              continue
+            fi
+
             echo "image: $image"
-            repo=$(echo $image)        #去除空格
-            if [[ $repo =~ ":" ]]; then
-              tag=${repo##*:}         #如果包含: 截取冒号后边
+            repo="$image"
+            image_name=${repo##*/}
+            if [[ $image_name == *":"* ]]; then
+              tag=${image_name##*:}         #如果包含: 截取冒号后边
+              repo=${repo%:*}               #去除:后边的
             else
               tag=latest              #不包含冒号 即没有写tag
             fi
 
-            repo=${repo%:*}           #去除:后边的
             if [[ $REGISTRY =~ "ali" ]]; then
-              repo="${repo//\//-}"    #替换/
+              repo="${repo//\//-}"
             fi
 
-            echo "Syncing repo: $repo, tag: $tag"
+            # 原始目标 tag，最终用户拉取的就是这个地址
+            target="${{ env.REGISTRY }}/${{ env.OWNER }}$repo:$tag"
+            # 记录成功推送的架构镜像，例如 nginx:latest-amd64、nginx:latest-arm64
+            manifest_images=()
+            manifest_arches=()
+            echo "Syncing repo: $repo, tag: $tag, platforms: $platforms"
 
-            if ! docker pull --platform "$platform" "$image"; then
-              echo "Skip image: $image, pull failed on platform $platform"
+            # 按逗号拆分多个平台，逐个平台拉取并推送架构专用 tag
+            IFS=',' read -r -a platform_array <<< "$platforms"
+            for platform in "${platform_array[@]}"; do
+              platform=$(echo "$platform" | xargs)
+              arch=${platform##*/}
+              arch_target="${target}-${arch}"
+
+              # 从源仓库拉取指定架构镜像；如果该架构不存在，只跳过当前架构
+              if ! docker pull --platform "$platform" "$image"; then
+                echo "Skip platform: $platform, pull failed for image $image"
+                continue
+              fi
+
+              # 先把每个架构推送成独立 tag，后面 manifest list 会引用这些 tag
+              docker tag "$image" "$arch_target"
+              docker push "$arch_target"
+              manifest_images+=("$arch_target")
+              manifest_arches+=("$arch")
+            done
+
+            # 所有架构都拉取失败时，跳过当前镜像，继续处理下一个镜像
+            if [[ ${#manifest_images[@]} -eq 0 ]]; then
+              echo "Skip image: $image, all platform pulls failed"
               continue
             fi
-            docker tag $image ${{ env.REGISTRY }}/${{ env.OWNER }}$repo:$tag
-            docker push ${{ env.REGISTRY }}/${{ env.OWNER }}$repo:$tag
+
+            if [[ ${#manifest_images[@]} -eq 1 ]]; then
+              # 只有一个架构时，直接把架构 tag 再推成原始 tag
+              docker tag "${manifest_images[0]}" "$target"
+              docker push "$target"
+            else
+              # 多个架构时，创建同名 manifest list；用户 pull 原始 tag 时 Docker 会自动选架构
+              docker manifest rm "$target" || true
+              docker manifest create "$target" "${manifest_images[@]}"
+              for index in "${!manifest_images[@]}"; do
+                arch="${manifest_arches[$index]}"
+                arch_target="${manifest_images[$index]}"
+                docker manifest annotate "$target" "$arch_target" --os linux --arch "$arch"
+              done
+              docker manifest push "$target"
+            fi
           done
