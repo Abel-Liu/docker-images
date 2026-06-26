@@ -136,6 +136,7 @@ jobs:
               # 只有一个架构时，直接把架构 tag 再推成原始 tag
               docker tag "${manifest_images[0]}" "$target"
               docker push "$target"
+              echo "Pushed image: $target"
             else
               # 多个架构时，创建同名 manifest list；用户 pull 原始 tag 时 Docker 会自动选架构
               docker manifest rm "$target" || true
@@ -146,5 +147,6 @@ jobs:
                 docker manifest annotate "$target" "$arch_target" --os linux --arch "$arch"
               done
               docker manifest push "$target"
+              echo "Pushed image: $target"
             fi
           done
