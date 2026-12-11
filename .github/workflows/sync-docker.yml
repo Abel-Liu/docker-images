@@ -74,6 +74,8 @@ jobs:
         run: |
           images="${{ github.event.inputs.docker_images }}"
           platforms="${{ github.event.inputs.platform }}"
+          pushed_images=()
+          original_images=()
 
           # 按逗号拆分多个镜像
           IFS=',' read -r -a image_array <<< "$images"
@@ -149,4 +151,19 @@ jobs:
               docker manifest push "$target"
               echo "Pushed image: $target"
             fi
+            pushed_images+=("$target")
+            original_images+=("$image")
+          done
+
+          echo "========== 最终推送的镜像 =========="
+          if [[ ${#pushed_images[@]} -eq 0 ]]; then
+            echo "没有成功推送的镜像"
+            exit 0
+          fi
+          printf '%s\n' "${pushed_images[@]}"
+
+          echo "========== 拉取并恢复原始镜像名称 =========="
+          for index in "${!pushed_images[@]}"; do
+            printf 'docker pull %q\n' "${pushed_images[$index]}"
+            printf 'docker tag %q %q\n' "${pushed_images[$index]}" "${original_images[$index]}"
           done
